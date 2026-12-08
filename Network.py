@@ -20,13 +20,11 @@ class Encoder(nn.Module):
         """
         super().__init__()
         self.encoder = nn.Sequential(
-            nn.Linear(input_dim, 500),
+            nn.Linear(input_dim, 1024),
             nn.ReLU(),
-            nn.Linear(500, 500),
+            nn.Linear(1024, 512),
             nn.ReLU(),
-            nn.Linear(500, 2000),
-            nn.ReLU(),
-            nn.Linear(2000, feature_dim),
+            nn.Linear(512, feature_dim),
         )
 
     def forward(self, x):
@@ -58,13 +56,11 @@ class Decoder(nn.Module):
         """
         super().__init__()
         self.decoder = nn.Sequential(
-            nn.Linear(feature_dim, 2000),
+            nn.Linear(feature_dim, 512),
             nn.ReLU(),
-            nn.Linear(2000, 500),
+            nn.Linear(512, 1024),
             nn.ReLU(),
-            nn.Linear(500, 500),
-            nn.ReLU(),
-            nn.Linear(500, input_dim),
+            nn.Linear(1024, input_dim)
         )
 
     def forward(self, x):
@@ -126,15 +122,12 @@ class Network(nn.Module):
         self.decoders = nn.ModuleList([Decoder(dims[v], feature_dim) for v in range(view)])
         self.consistency_layers = nn.ModuleList([
             nn.Sequential(
-                nn.Linear(high_feature_dim, feature_dim),
+                nn.Linear(feature_dim, 512),
                 nn.ReLU(),
-                nn.Linear(feature_dim, high_feature_dim),
+                nn.Linear(512, high_feature_dim),
             )
             for _ in range(view)
         ])
-        self.specificity_layers = nn.ModuleList(
-            [nn.Linear(feature_dim, spe_feature_dim) for _ in range(view)]
-        )
         self.fusion_layer = nn.Linear(high_feature_dim * view, high_feature_dim)
 
     # def forward(self, xs: dict[int, torch.Tensor]):
@@ -180,13 +173,12 @@ class Network(nn.Module):
         返回:
             包含一致特征、融合特征、重构特征和特定特征的元组。
         """
-        ss,xrs = [],[]
+        zs,xrs = [],[]
         for v in range(self.view):
             z = self.encoders[v](xs[v])
-            s = self.specificity_layers[v](z)
             xrs.append(self.decoders[v](z))
-            ss.append(s)
-        return ss,xrs
+            zs.append(z)
+        return zs,xrs
 
     def forward_con(self, xs: dict[int, torch.Tensor]):
         """执行多视图前向计算。
@@ -197,11 +189,10 @@ class Network(nn.Module):
         返回:
             包含一致特征、融合特征、重构特征和特定特征的元组。
         """
-        hs,ss =  [],[]
+        hs,zs =  [],[]
         for v in range(self.view):
             z = self.encoders[v](xs[v])
-            s = self.specificity_layers[v](z)
-            hs.append(self.consistency_layers[v](s))
-            ss.append(s)
-        cf = self.fusion_layer(torch.cat(ss, dim=1))
-        return hs,cf,ss
+            hs.append(self.consistency_layers[v](z))
+            zs.append(z)
+        cf = self.fusion_layer(torch.cat(zs, dim=1))
+        return hs,cf,zs

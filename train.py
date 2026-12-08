@@ -78,12 +78,12 @@ def specificity_train(epoch):
     for xs, _, _ in dataloader:
         xs = {v: xs[v].to(device) for v in range(num_views)}
         optimizer.zero_grad()
-        ss, xrs = model.forward_spe(xs)
+        zs, xrs = model.forward_spe(xs)
         k_spe = max(3, xs[0].size(0) // num_classes // 4)
         sp_loss = 0.0
         for v in range(num_views):
             sp_loss = sp_loss + mse(xs[v], xrs[v]) + con_loss.forward_spe(
-                ss[v], xs[v], k_spe
+                zs[v], xs[v], k_spe
             )
         sp_loss = sp_loss / num_views
         sp_loss.backward()
@@ -104,11 +104,11 @@ def consistency_train(epoch, con_optimizer):
         xs = {v: xs[v].to(device) for v in range(num_views)}
         con_optimizer.zero_grad()
 
-        hs, cf, ss = model.forward_con(xs)
+        hs, cf, zs = model.forward_con(xs)
         k_con = max(1, xs[0].size(0) // num_classes)
 
         loss_con = sum(
-            con_loss(cf, hs[v], view_s=ss, k=k_con)
+            con_loss(cf, hs[v], view_s=zs, k=k_con)
             for v in range(num_views)
         ) / num_views
         loss_con.backward()
