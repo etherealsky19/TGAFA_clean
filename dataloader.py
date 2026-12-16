@@ -1,11 +1,48 @@
 import numpy as np
 import scipy.io
-from sklearn.preprocessing import MinMaxScaler
+from sklearn.feature_extraction.text import TfidfTransformer
+from sklearn.preprocessing import MinMaxScaler, OneHotEncoder
 from torch.utils.data import Dataset
 
 
+# 未列出的数据集默认所有视图使用 minmax。
+_VIEW_STRATEGIES = {
+    "BDGP": ("minmax", "identity"),
+    "Cora": ("identity", "identity", "identity", "identity"),
+    "NGs": ("tfidf", "tfidf", "tfidf"),
+    "WebKB": ("identity", "identity"),
+    "Dermatology": ("onehot", "onehot"),
+}
+
+
+def _tfidf(x):
+    """对非负稀疏文本或二元特征计算词频—逆文档频率权重。"""
+    transformer = TfidfTransformer(
+        norm="l2",
+        use_idf=True,
+        smooth_idf=True,
+        sublinear_tf=True,
+    )
+    return transformer.fit_transform(x).toarray()
+
+
+def _minmax(x):
+    """将每个视图的每个特征缩放到 ``[0, 1]``。"""
+    return MinMaxScaler((0.0, 1.0)).fit_transform(x)
+
+
+def _one_hot_encode(x):
+    """将类别特征转换为独热编码。"""
+    encoder = OneHotEncoder(
+        handle_unknown="ignore",
+        sparse_output=False,
+        dtype=np.float32,
+    )
+    return encoder.fit_transform(x)
+
+
 class MultiViewDataset(Dataset):
-    """存储归一化后的多视图样本及标签。
+    """存储预处理后的多视图样本及标签。
 
     参数:
         data_name: 数据集名称。
@@ -26,8 +63,28 @@ class MultiViewDataset(Dataset):
 
         self.X = {}
         self.num_views = data_X.shape[0]
+        strategies = _VIEW_STRATEGIES.get(
+            data_name,
+            ("minmax",) * self.num_views,
+        )
+        if len(strategies) != self.num_views:
+            raise ValueError(
+                f"{data_name} 配置了 {len(strategies)} 个视图策略，"
+                f"但实际包含 {self.num_views} 个视图"
+            )
+
         for v in range(self.num_views):
-            self.X[v] = self.normalize(data_X[v])
+            x = np.asarray(data_X[v])
+            if strategies[v] == "identity":
+                self.X[v] = x
+            elif strategies[v] == "minmax":
+                self.X[v] = _minmax(x)
+            elif strategies[v] == "tfidf":
+                self.X[v] = _tfidf(x)
+            elif strategies[v] == "onehot":
+                self.X[v] = _one_hot_encode(x)
+            else:
+                raise ValueError(f"未知的视图预处理策略: {strategies[v]}")
 
         self.Y = np.squeeze(data_Y)
         if np.min(self.Y) == 1:
@@ -61,22 +118,6 @@ class MultiViewDataset(Dataset):
             每个视图对应一个特征维度的列表。
         """
         return [self.X[view].shape[1] for view in range(self.num_views)]
-
-    @staticmethod
-    def normalize(x, minimum=0):
-        """归一化特征矩阵。
-
-        参数:
-            x: 形状为 ``(样本数, 特征数)`` 的特征矩阵。
-            minimum: 输出范围下界。零表示 ``(0, 1)``，非零表示
-                ``(-1, 1)``。
-
-        返回:
-            归一化后的特征矩阵。
-        """
-        value_range = (0, 1) if minimum == 0 else (-1, 1)
-        return MinMaxScaler(value_range).fit_transform(x)
-
 
 def MATKind(dataset_name: str, path: str):
     """加载 MATLAB 格式的多视图数据集。

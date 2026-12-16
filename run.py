@@ -7,25 +7,33 @@ from pathlib import Path
 DATA_DIR = Path("./data")
 
 # 手动配置需要运行的数据集：增删或注释列表中的名称即可。
-DATASETS = [
-    "100leaves",
-    #"ALOI-100",
-    "BDGP",
-    "BRCA",
-    "Caltech5V",
-    "Dermatology",
-    "Digits-6V",
-    "MSRCV1",
-    "Out-Scene",
-    "Synthetic3d",
-    #"NGs",
-    #"DHA",
-    # "MNIST_USPS",
-    # "Fashion"
-
-]
+DATASETS = ['100leaves',
+            'ALOI-100',
+            'BDGP',
+            'BRCA',
+            'Caltech5V',
+            'COIL20',
+            'Cora',
+            'Dermatology',
+            'DHA',
+            'Digits-6V',
+            'Fashion',
+            'LandUse21',
+            'LGG',
+            'MNIST_USPS',
+            'MSRCV1',
+            'NGs',
+            'Out-Scene',
+            'prokaryotic',
+            'RGB-D',
+            'Scene15',
+            'STL-10',
+            'Synthetic3d',
+            'WebKB',
+            'Wikipedia'
+    ]
 #10, 42, 181, 3047, 2026
-SEEDS = [10, 42, 181]
+SEEDS = [10, 42, 181, 3047, 2026]
 
 
 def run_dataset(dataset, seed):
@@ -77,7 +85,7 @@ def main():
     elapsed_minutes = (time.time() - started_at) / 60
     print(
         f"\n全部运行结束，总耗时 {elapsed_minutes:.1f} 分钟。"
-        "日志已保存至 ./logs_train/"
+        "日志已保存至 ./logs/"
     )
 
 

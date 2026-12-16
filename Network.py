@@ -1,6 +1,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from topology_attention import AttentionMechanism
 
 
 class Encoder(nn.Module):
@@ -105,7 +106,6 @@ class Network(nn.Module):
         dims: list[int],
         feature_dim: int,
         high_feature_dim: int,
-        spe_feature_dim: int,
     ):
         """初始化全部编码器、解码器和投影头。
 
@@ -120,15 +120,20 @@ class Network(nn.Module):
         self.view = view
         self.encoders = nn.ModuleList([Encoder(dims[v], feature_dim) for v in range(view)])
         self.decoders = nn.ModuleList([Decoder(dims[v], feature_dim) for v in range(view)])
-        self.consistency_layers = nn.ModuleList([
-            nn.Sequential(
+        # self.consistency_layers = nn.ModuleList([
+        #     nn.Sequential(
+        #         nn.Linear(feature_dim, 512),
+        #         nn.ReLU(),
+        #         nn.Linear(512, high_feature_dim),
+        #     )
+        #     for _ in range(view)
+        # ])
+        self.consistency_layers =nn.Sequential(
                 nn.Linear(feature_dim, 512),
                 nn.ReLU(),
                 nn.Linear(512, high_feature_dim),
             )
-            for _ in range(view)
-        ])
-        self.fusion_layer = nn.Linear(high_feature_dim * view, high_feature_dim)
+        self.fusion_layer =  nn.Linear(feature_dim*view,high_feature_dim)
 
     # def forward(self, xs: dict[int, torch.Tensor]):
     #     """执行多视图前向计算。
@@ -192,7 +197,7 @@ class Network(nn.Module):
         hs,zs =  [],[]
         for v in range(self.view):
             z = self.encoders[v](xs[v])
-            hs.append(self.consistency_layers[v](z))
+            hs.append(self.consistency_layers(z))
             zs.append(z)
-        cf = self.fusion_layer(torch.cat(zs, dim=1))
+        cf = self.fusion_layer(torch.cat(hs, dim=1))
         return hs,cf,zs

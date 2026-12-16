@@ -5,8 +5,8 @@ from torch.nn.functional import normalize
 from scipy.optimize import linear_sum_assignment
 from sklearn.cluster import KMeans
 from sklearn.metrics import normalized_mutual_info_score, adjusted_rand_score, accuracy_score
-
 from Network import build_s_cat
+from topology_attention import AttentionMechanism
 
 
 def cluster_acc(y_true, y_pred):
@@ -78,7 +78,7 @@ def valid(model, device, dataset, batch_size, stage, seed=10):
         model: 已训练的多视图网络。
         device: 推理使用的设备。
         dataset: 多视图评价数据集。
-        batch_size: 推理批次大小。
+        batch_size: 推理批次大小；一次完成全量评价时必须等于数据集样本数。
         stage: 特征选择器。``1`` 使用等权拼接特定特征，``2`` 使用 ``cf``，
             ``3`` 使用特定特征与一致特征的拼接结果。
         seed: KMeans 使用的随机种子。
@@ -88,34 +88,23 @@ def valid(model, device, dataset, batch_size, stage, seed=10):
     """
     model.eval()
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=False)
-    cf_list, labels = [], []
-    hs_all = [[] for _ in range(dataset.num_views)]
-    ss_all = [[] for _ in range(dataset.num_views)]
+    xs, y, _ = next(iter(loader))
+    if xs[0].size(0) != len(dataset):
+        raise ValueError("valid 的 batch_size 必须等于数据集样本数")
 
-    for xs, y, _ in loader:
-        xs = {v: xs[v].to(device) for v in range(dataset.num_views)}
-        #_, cf, _, ss = model(xs)
-        hs,cf,ss = model.forward_con(xs)
-        cf_list.append(cf)
-        for v in range(dataset.num_views):
-            ss_all[v].append(ss[v])
-            hs_all[v].append(hs[v])
-        labels.append(y.reshape(-1).cpu())
-
-    cf_full = torch.cat(cf_list, dim=0)
-    ss_full = [torch.cat(sv, dim=0) for sv in ss_all]
-    hs_full = [torch.cat(hv, dim=0) for hv in hs_all]
-
-    if stage == 2:
-        fea = normalize(cf_full, dim=1).cpu().numpy()
-    elif stage == 1:
-        fea = build_s_cat(ss_full).cpu().numpy()
-    else:
-        fea_s = build_s_cat(ss_full)
-        fea_h = build_s_cat(hs_full)
-        fea = torch.cat((fea_s, fea_h), dim=1).cpu().numpy()
-
-    label = torch.cat(labels).numpy()
+    xs = {v: xs[v].to(device) for v in range(dataset.num_views)}
+    hs, cf, ss = model.forward_con(xs)
+    cf_full = normalize(cf, dim=1)
+    ss_norm = build_s_cat(ss)
+    hs_norm = build_s_cat(hs)
+    fea = None
+    if stage == 1:
+        fea = ss_norm.cpu().numpy()
+    elif stage == 2:
+        fea = torch.cat((ss_norm, hs_norm), dim=1).cpu().numpy()
+        #fea = hs_norm.cpu().numpy()
+        #fea = cf_full.cpu().numpy()
+    label = y.reshape(-1).numpy()
     n_init = 20 if len(dataset) > 5000 else 50
     pred = KMeans(n_clusters=dataset.num_classes, n_init=n_init, random_state=seed).fit_predict(fea)
     return evaluate(label, pred)
