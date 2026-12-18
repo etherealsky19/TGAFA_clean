@@ -28,86 +28,26 @@ class ContrastiveLoss(nn.Module):
         x_norm = F.normalize(x, dim=1)
         return (1.0 - torch.matmul(x_norm, x_norm.T)).clamp_(0.0, 2.0)
 
-    def forward(self, cf, h, view_s, k=10):
-        """计算基于多视图共同近邻的多正样本对比损失。
+    @torch.no_grad()
+    def common_weights(self, view_s, k):
+        """同一批次只计算一次原始视图近邻交集，保留自身。"""
+        x = view_s[0]
+        n = x.size(0)
+        common = torch.ones((n, n), dtype=torch.bool, device=x.device)
+        for s in view_s.values():
+            dist = self._neighbor_distance(s)
+            dist.fill_diagonal_(torch.inf)
+            indices = dist.topk(max(1, min(k, n)) - 1, dim=1, largest=False).indices
+            mask = torch.zeros_like(common).scatter_(1, indices, True)
+            mask.fill_diagonal_(True)
+            common &= mask
+        return common.float() / common.sum(dim=1, keepdim=True)
 
-        参数:
-            cf: 形状为 ``(N, D)`` 的融合一致特征。
-            h: 单个视图形状为 ``(N, D)`` 的一致特征。
-            view_s: 一致阶段各视图特定特征组成的序列，每个张量形状为
-                ``(N, D_s)``。
-            k: 每个视图保留的近邻总数，包括样本自身；训练时应取
-                ``batch_size // num_classes``。
-
-        返回:
-            标量形式的对比损失。
-        """
-        N = h.size(0)
-        if N < 2:
-            return h.sum() * 0
-        if view_s is None or len(view_s) == 0:
-            raise ValueError("view_s 不能为空")
-
-        h_norm = F.normalize(h, dim=1)
-        cf_norm = F.normalize(cf, dim=1)
-        logits = torch.matmul(h_norm, cf_norm.T) / self.temperature
-
-        # k_pos 包含样本自身，因此每个视图仅需额外搜索 k_pos - 1 个非自身近邻
-        k_pos = max(1, min(int(k), N))
-        neighbor_k = min(k_pos - 1, N - 1)
-        common_mask = torch.ones(
-            (N, N),
-            dtype=torch.bool,
-            device=h.device,
-        )
-
-        with torch.no_grad():
-            for s in view_s.values():
-                if s.size(0) != N:
-                    raise ValueError("view_s 中每个张量的 batch 大小必须与 h 一致")
-
-                s_distance = self._neighbor_distance(s.detach())
-                topk_mask = torch.zeros(
-                    (N, N),
-                    dtype=torch.bool,
-                    device=h.device,
-                )
-
-                if neighbor_k > 0:
-                    s_distance_off = s_distance.clone()
-                    s_distance_off.fill_diagonal_(float("inf"))
-                    topk_idx = s_distance_off.topk(
-                        neighbor_k,
-                        dim=1,
-                        largest=False,
-                    ).indices
-                    topk_mask.scatter_(1, topk_idx, True)
-
-                # 同一视图中的样本自身始终保留，随后各视图掩码逐元素相乘
-                topk_mask.fill_diagonal_(True)
-                common_mask &= topk_mask
-
-        positive_count = common_mask.sum(dim=1, keepdim=True)
-        positive_weights = common_mask.float() / positive_count.clamp_min(1)
-        log_prob = F.log_softmax(logits, dim=1)
-        return -(positive_weights * log_prob).sum(dim=1).mean()
-
-    # def forward(self, cf,h):
-    #     """
-    #     对比学习损失
-    #     Args:
-    #         h: 每个视图的一致特征
-    #         cf: 经过注意力融合的融合一致特征
-    #
-    #     Returns:
-    #
-    #     """
-    #     N = h.size(0)
-    #     h = F.normalize(h, dim=1)
-    #     cf = F.normalize(cf, dim=1)
-    #     logits = torch.matmul(h, cf.T) / self.temperature
-    #     labels = torch.arange(N, device=h.device)
-    #     return F.cross_entropy(logits, labels)
+    def forward(self, cf, h, view_s=None, k=10, weights=None):
+        if weights is None:
+            weights = self.common_weights(view_s, k)
+        logits = F.normalize(h, dim=1) @ F.normalize(cf, dim=1).T
+        return -(weights * F.log_softmax(logits / self.temperature, dim=1)).sum(dim=1).mean()
 
     def forward_spe(self, feat, ref_feat, k):
         """计算局部流形保持损失。

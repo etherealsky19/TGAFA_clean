@@ -1,93 +1,60 @@
+"""同一初始化下比较冻结和解冻，输出每个种子的配对差值。"""
+
+import argparse
+import csv
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 
-DATA_DIR = Path("./data")
+def summarize(folder, name, seed):
+    with (folder / f"{name}_{seed}" / "metrics.csv").open(encoding="utf-8-sig") as f:
+        scores = {(r["mode"], r["feature"]): r for r in csv.DictReader(f)}
+    rows = []
+    for metric in ("acc", "nmi", "ari", "pur"):
+        def get(mode, key):
+            return float(scores[mode, key][metric])
 
-# 手动配置需要运行的数据集：增删或注释列表中的名称即可。
-DATASETS = ['100leaves',
-            'ALOI-100',
-            'BDGP',
-            'BRCA',
-            'Caltech5V',
-            'COIL20',
-            'Cora',
-            'Dermatology',
-            'DHA',
-            'Digits-6V',
-            'Fashion',
-            'LandUse21',
-            'LGG',
-            'MNIST_USPS',
-            'MSRCV1',
-            'NGs',
-            'Out-Scene',
-            'prokaryotic',
-            'RGB-D',
-            'Scene15',
-            'STL-10',
-            'Synthetic3d',
-            'WebKB',
-            'Wikipedia'
-    ]
-#10, 42, 181, 3047, 2026
-SEEDS = [10, 42, 181, 3047, 2026]
-
-
-def run_dataset(dataset, seed):
-    """运行一个数据集和一个随机种子。
-
-    参数:
-        dataset: 数据集名称。
-        seed: 随机种子。
-
-    返回:
-        训练成功时返回 ``True``，否则返回 ``False``。
-    """
-    started_at = time.time()
-    command = [
-        sys.executable,
-        "train.py",
-        "--dataset",
-        dataset,
-        "--seed",
-        str(seed),
-    ]
-    result = subprocess.run(command)
-    elapsed = time.time() - started_at
-    if result.returncode != 0:
-        print(
-            f"[异常退出] {dataset} (seed={seed}) "
-            f"耗时 {elapsed:.1f}s，返回码={result.returncode}"
-        )
-        return False
-    print(f"[完成] {dataset} (seed={seed}) 耗时 {elapsed:.1f}s")
-    return True
-
-
-def main():
-    """按配置运行数据集与随机种子组合。"""
-    started_at = time.time()
-    for dataset in DATASETS:
-        mat_path = DATA_DIR / f"{dataset}.mat"
-        if not mat_path.exists():
-            print(f"[跳过] 未找到 {mat_path}")
-            continue
-        for seed in SEEDS:
-            print(
-                f"\n==================== 开始训练: {dataset} "
-                f"(seed={seed}) ===================="
-            )
-            run_dataset(dataset, seed)
-
-    elapsed_minutes = (time.time() - started_at) / 60
-    print(
-        f"\n全部运行结束，总耗时 {elapsed_minutes:.1f} 分钟。"
-        "日志已保存至 ./logs/"
-    )
+        rows.append(dict(
+            dataset=name, seed=seed, metric=metric,
+            before_z=get("spe", "z"),
+            freeze_zh=get("freeze", "zh"), tune_zh=get("tune", "zh"),
+            freeze_minus_tune=get("freeze", "zh") - get("tune", "zh"),
+            tune_z_change=get("tune", "z") - get("spe", "z"),
+            freeze_zh_minus_z=get("freeze", "zh") - get("spe", "z"),
+            tune_knn10=float(scores["tune", "z"]["z_knn10"]),
+        ))
+    return rows
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--datasets", nargs="+", default=["BDGP", "100leaves"])
+    parser.add_argument("--seeds", nargs="+", type=int, default=[10])
+    parser.add_argument("--data_dir", default="./data")
+    parser.add_argument("--tag", default="pilot")
+    parser.add_argument("--full", action="store_true")
+    parser.add_argument("--eval_batch", default=0, type=int)
+    args = parser.parse_args()
+    for name in args.datasets:
+        if not (Path(args.data_dir) / f"{name}.mat").is_file():
+            parser.error(f"未找到 {name}.mat，请检查 --data_dir 和 --datasets")
+    rows = []
+    folder = Path("results") / args.tag
+    for name in args.datasets:
+        for seed in args.seeds:
+            command = [
+                sys.executable, str(Path(__file__).with_name("train.py")),
+                "--dataset", name, "--seed", str(seed), "--data_dir", args.data_dir,
+                "--tag", args.tag, "--compare", "--probe", "--eval_batch", str(args.eval_batch),
+            ]
+            if not args.full:
+                command.extend(["--pre_epochs", "20", "--spe_epochs", "30",
+                                "--con_epochs", "30", "--n_init", "5"])
+            subprocess.run(command, check=True)
+            rows.extend(summarize(folder, name, seed))
+            with (folder / "paired.csv").open("w", encoding="utf-8-sig", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=rows[0].keys())
+                writer.writeheader()
+                writer.writerows(rows)
+    print(folder / "paired.csv")

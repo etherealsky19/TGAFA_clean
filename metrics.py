@@ -6,7 +6,6 @@ from scipy.optimize import linear_sum_assignment
 from sklearn.cluster import KMeans
 from sklearn.metrics import normalized_mutual_info_score, adjusted_rand_score, accuracy_score
 from Network import build_s_cat
-from topology_attention import AttentionMechanism
 
 
 def cluster_acc(y_true, y_pred):
@@ -71,40 +70,24 @@ def evaluate(label, pred):
 
 
 @torch.no_grad()
-def valid(model, device, dataset, batch_size, stage, seed=10):
-    """评价已训练模型的指定表征。
-
-    参数:
-        model: 已训练的多视图网络。
-        device: 推理使用的设备。
-        dataset: 多视图评价数据集。
-        batch_size: 推理批次大小；一次完成全量评价时必须等于数据集样本数。
-        stage: 特征选择器。``1`` 使用等权拼接特定特征，``2`` 使用 ``cf``，
-            ``3`` 使用特定特征与一致特征的拼接结果。
-        seed: KMeans 使用的随机种子。
-
-    返回:
-        元组 ``(NMI, ARI, ACC, PUR)``。
-    """
+def extract(model, device, dataset, batch_size):
+    """按样本顺序分批提取，聚类仍使用完整数据。"""
     model.eval()
-    loader = DataLoader(dataset, batch_size=batch_size, shuffle=False)
-    xs, y, _ = next(iter(loader))
-    if xs[0].size(0) != len(dataset):
-        raise ValueError("valid 的 batch_size 必须等于数据集样本数")
+    chunks = []
+    for xs, _, _ in DataLoader(dataset, batch_size=batch_size, shuffle=False):
+        xs = {v: x.to(device) for v, x in xs.items()}
+        hs, cf, zs = model.forward_con(xs)
+        chunks.append([build_s_cat(zs).cpu(), build_s_cat(hs).cpu(), normalize(cf, dim=1).cpu()])
+    z, h, cf = [torch.cat(items) for items in zip(*chunks)]
+    return {"z": z, "h": h, "cf": cf, "zh": torch.cat([z, h], dim=1)}
 
-    xs = {v: xs[v].to(device) for v in range(dataset.num_views)}
-    hs, cf, ss = model.forward_con(xs)
-    cf_full = normalize(cf, dim=1)
-    ss_norm = build_s_cat(ss)
-    hs_norm = build_s_cat(hs)
-    fea = None
-    if stage == 1:
-        fea = ss_norm.cpu().numpy()
-    elif stage == 2:
-        fea = torch.cat((ss_norm, hs_norm), dim=1).cpu().numpy()
-        #fea = hs_norm.cpu().numpy()
-        #fea = cf_full.cpu().numpy()
-    label = y.reshape(-1).numpy()
-    n_init = 20 if len(dataset) > 5000 else 50
-    pred = KMeans(n_clusters=dataset.num_classes, n_init=n_init, random_state=seed).fit_predict(fea)
-    return evaluate(label, pred)
+
+def cluster(feature, dataset, seed, n_init=0):
+    count = n_init or (20 if len(dataset) > 5000 else 50)
+    pred = KMeans(n_clusters=dataset.num_classes, n_init=count, random_state=seed).fit_predict(feature.numpy())
+    return evaluate(dataset.Y.reshape(-1), pred)
+
+
+def valid(model, device, dataset, batch_size, stage, seed=10):
+    features = extract(model, device, dataset, batch_size)
+    return cluster(features[{1: "z", 2: "zh"}[stage]], dataset, seed)

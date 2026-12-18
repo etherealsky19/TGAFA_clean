@@ -4,18 +4,18 @@ os.environ["OMP_NUM_THREADS"] = "3"
 
 import random
 import argparse
-import pprint
+import csv
+import json
+from pathlib import Path
+from copy import deepcopy
 import numpy as np
-
 import torch
 import torch.nn as nn
-
-from metrics import valid
-from Network import Network,build_s_cat
+from metrics import extract, cluster
+from diagnostics import neighbors, retention, probe
+from Network import Network
 from loss import ContrastiveLoss
-from Logger import get_logger
 from dataloader import MATKind
-from topology_attention import AttentionMechanism
 
 
 
@@ -32,116 +32,50 @@ def setup_seed(seed):
     torch.backends.cudnn.deterministic = True
 
 
-def resolve_batch_size(num_samples):
-    """根据数据集大小确定批次大小。
-
-    参数:
-        num_samples: 数据集样本数量。
-
-    返回:
-        超过 10000 个样本时返回 ``2048``，超过 1000 个样本时返回
-        ``256``，否则返回完整数据集大小。
-    """
-    if num_samples > 5000:
-        return 1024
-    # if num_samples > 1000 and num_classes<10:
-    #     return 256
-    return num_samples
+def local_loss(xs, pre=False):
+    zs, xrs = model.forward_spe(xs)
+    k = max(5, len(zs[0]) // num_classes // 4)
+    total = 0.0
+    for v, z in enumerate(zs):
+        total = total + nn.functional.mse_loss(xrs[v], xs[v])
+        if not pre:
+            total = total + con_loss.forward_spe(z, xs[v], k)
+    return total / num_views
 
 
-def pretrain(epoch):
-    """执行一轮重构预训练。
-
-    参数:
-        epoch: 当前轮次编号。
-    """
-    total_loss = 0.0
-    mse = nn.MSELoss()
-    for xs, _, _ in dataloader:
-        xs = {v: xs[v].to(device) for v in range(num_views)}
-        optimizer.zero_grad()
-        #_, _, xrs, _ = model(xs)
-        xrs = model.forward_pre(xs)
-        r_loss = sum(mse(xrs[v], xs[v]) for v in range(num_views)) / num_views
-        r_loss.backward()
-        optimizer.step()
-        total_loss += r_loss.item()
-    print(f"PretrainEpoch({epoch}),Loss:{total_loss:.4f}")
+def alignment_loss(xs):
+    hs, cf, _ = model.forward_con(xs)
+    k = max(5, len(cf) // num_classes)
+    weights = con_loss.common_weights(xs, k)
+    return sum(con_loss(cf, h, weights=weights) for h in hs) / num_views
 
 
-def specificity_train(epoch):
-    """执行一轮特定流形训练。
-
-    参数:
-        epoch: 当前轮次编号。
-    """
-    total_loss = 0.0
-    mse = nn.MSELoss()
-    for xs, _, _ in dataloader:
-        xs = {v: xs[v].to(device) for v in range(num_views)}
-        optimizer.zero_grad()
-        zs, xrs = model.forward_spe(xs)
-        k_spe = max(5, xs[0].size(0) // num_classes // 4)
-        #k_spe = 2
-        sp_loss = 0.0
-        for v in range(num_views):
-            sp_loss = sp_loss + mse(xs[v], xrs[v]) + con_loss.forward_spe(
-                zs[v], xs[v], k_spe
-            )
-            #sp_loss = sp_loss + mse(xs[v], xrs[v]) +mse(AttentionMechanism(zs[v],xs[v]),zs[v])
-        sp_loss = sp_loss / num_views
-        sp_loss.backward()
-        optimizer.step()
-        total_loss += sp_loss.item()
-    print(f"SpecificityEpoch({epoch}),Loss:{total_loss:.4f}")
+def train_epochs(stage, epochs, optimizer):
+    model.train()
+    for epoch in range(epochs):
+        total = 0.0
+        for xs, _, _ in dataloader:
+            xs = {v: x.to(device) for v, x in xs.items()}
+            optimizer.zero_grad(set_to_none=True)
+            if stage in ("pre", "spe"):
+                loss = local_loss(xs, stage == "pre")
+            else:
+                loss = alignment_loss(xs)
+            if not torch.isfinite(loss):
+                raise FloatingPointError(f"{stage} 第 {epoch + 1} 轮损失异常")
+            loss.backward()
+            optimizer.step()
+            total += loss.item()
+        if epoch == 0 or (epoch + 1) % 10 == 0 or epoch + 1 == epochs:
+            print(f"{stage} Epoch({epoch+1}/{epochs}), Loss:{total/len(dataloader):.5f}")
 
 
-def consistency_train(epoch, con_optimizer):
-    """执行一轮一致阶段训练。
-
-    参数:
-        epoch: 当前轮次编号。
-        con_optimizer: 一致投影和融合层的优化器。
-    """
-    total_loss = 0.0
-    for xs, _, _ in dataloader:
-        xs = {v: xs[v].to(device) for v in range(num_views)}
-        con_optimizer.zero_grad()
-
-        hs,cf,zs = model.forward_con(xs)
-        k_con = max(5, xs[0].size(0) // num_classes)
-        #k_con = 5
-        #zs_all = build_s_cat(zs)
-        #cf = AttentionMechanism(cf,zs)
-        # for v in range(num_views):
-        #     hs[v] = AttentionMechanism(hs[v],zs)
-        loss_con = sum(
-            con_loss(cf, hs[v], view_s=xs, k=k_con)
-            #con_loss(cf, hs[v])
-            for v in range(num_views)
-        ) / num_views
-        loss_con.backward()
-        con_optimizer.step()
-        total_loss += loss_con.item()
-    print(f"ConsistencyEpoch({epoch}),Loss:{total_loss:.4f}")
-
-
-def _pack(res):
-    """将评价元组转换为保留三位小数的字典。
-
-    参数:
-        res: 元组 ``(NMI, ARI, ACC, PUR)``。
-
-    返回:
-        以指标名称为键的字典。
-    """
-    nmi, ari, acc, pur = res
-    return {
-        "nmi": round(nmi, 3),
-        "ari": round(ari, 3),
-        "acc": float(round(acc, 3)),
-        "pur": float(round(pur, 3)),
-    }
+def record(mode, values, names, keep=None):
+    for key in names:
+        nmi, ari, acc, pur = cluster(values[key], dataset, args.seed, args.n_init)
+        rows.append(dict(dataset=args.dataset, seed=args.seed, mode=mode, feature=key,
+                         nmi=nmi, ari=ari, acc=acc, pur=pur, z_knn10=keep))
+        print(f"{mode}/{key} ACC={acc:.4f} NMI={nmi:.4f} ARI={ari:.4f} PUR={pur:.4f}")
 
 
 if __name__ == "__main__":
@@ -161,92 +95,78 @@ if __name__ == "__main__":
         help="构造近邻图时使用的距离度量",
     )
     parser.add_argument("--seed", default=10, type=int, help="种子")
+    parser.add_argument("--data_dir", default="./data")
+    parser.add_argument("--output", default="results")
+    parser.add_argument("--tag", default="baseline")
+    parser.add_argument("--mode", choices=("freeze", "tune"), default="freeze")
+    parser.add_argument("--compare", action="store_true", help="同一起点比较冻结和解冻")
+    parser.add_argument("--probe", action="store_true", help="额外测量编码器梯度")
+    parser.add_argument("--batch_size", type=int, default=0)
+    parser.add_argument("--eval_batch", type=int, default=0)
+    parser.add_argument("--n_init", type=int, default=0)
     args = parser.parse_args()
-
+    if min(args.batch_size, args.eval_batch, args.n_init, args.pre_epochs, args.spe_epochs, args.con_epochs) < 0:
+        parser.error("批大小、初始化次数和轮次不能为负")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(device)
-
-
-    logger = get_logger(args.dataset, "logs")
-    dataset = MATKind(args.dataset, "./data")
+    dataset = MATKind(args.dataset, args.data_dir)
     num_views = dataset.num_views
     num_classes = dataset.num_classes
     nums = len(dataset)
-    dims = dataset.get_dims()
-    args.batch_size = resolve_batch_size(nums)
-
+    batch = min(nums, args.batch_size or (1024 if nums > 5000 else nums))
+    if min(num_views, num_classes, batch) < 2:
+        parser.error("需要至少两个视图、两个类别和两个批内样本")
     dataloader = torch.utils.data.DataLoader(
-        dataset=dataset,
-        batch_size=args.batch_size,
-        shuffle=True,
-        drop_last=(args.batch_size < nums),
+        dataset, batch_size=batch, shuffle=True, drop_last=batch < nums
     )
-
+    folder = Path(args.output) / args.tag / f"{args.dataset}_{args.seed}"
+    folder.mkdir(parents=True, exist_ok=True)
+    settings = dict(vars(args), actual_batch=batch, n=nums, classes=num_classes,
+                    dims=dataset.get_dims(), device=str(device))
+    (folder / "args.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
     setup_seed(args.seed)
-    model = Network(
-        num_views, dims, args.feature_dim,
-        args.high_feature_dim).to(device)
-    print(model)
-    optimizer = torch.optim.Adam(
-        model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay
-    )
-    con_loss = ContrastiveLoss(neighbor_metric=args.neighbor_metric)
-    spe_metric, con_metric = {}, {}
-
+    model = Network(num_views, dataset.get_dims(), args.feature_dim, args.high_feature_dim).to(device)
+    con_loss = ContrastiveLoss(args.neighbor_metric)
+    options = dict(lr=args.learning_rate, weight_decay=args.weight_decay)
+    optimizer = torch.optim.Adam(model.parameters(), **options)
     model.consistency_layers.requires_grad_(False)
     model.fusion_layer.requires_grad_(False)
-    for epoch in range(args.pre_epochs):
-        pretrain(epoch)
+    train_epochs("pre", args.pre_epochs, optimizer)
+    train_epochs("spe", args.spe_epochs, optimizer)
+    del optimizer
 
-    for epoch in range(args.spe_epochs):
-        specificity_train(epoch)
-    model.eval()
-    if args.spe_epochs > 0:
-        spe_metric = _pack(valid(model, device, dataset, nums, 1, seed=args.seed))
+    rows, probes = [], []
+    before = extract(model, device, dataset, args.eval_batch or nums)
+    record("spe", before, ["z"])
+    reference = neighbors(before["z"]) if args.compare else None
+    del before
+    initial = deepcopy(model.state_dict()) if args.compare else None
+    rng = torch.get_rng_state()
+    model.consistency_layers.requires_grad_(True)
+    model.fusion_layer.requires_grad_(True)
+    model.decoders.requires_grad_(False)
+    for mode in (["freeze", "tune"] if args.compare else [args.mode]):
+        if initial is not None:
+            model.load_state_dict(initial)
+            torch.set_rng_state(rng)
+        model.encoders.requires_grad_(mode == "tune")
+        optimizer = torch.optim.Adam([p for p in model.parameters() if p.requires_grad], **options)
+        if args.probe:
+            probes.extend(probe(model, dataset, args.seed, device, mode, "start",
+                                min(batch, 512), local_loss, alignment_loss))
+        train_epochs(mode, args.con_epochs, optimizer)
+        if args.probe:
+            probes.extend(probe(model, dataset, args.seed, device, mode, "end",
+                                min(batch, 512), local_loss, alignment_loss))
+        values = extract(model, device, dataset, args.eval_batch or nums)
+        keep = retention(reference, values["z"]) if args.compare else None
+        record(mode, values, ["z", "zh", "h", "cf"], keep)
+        torch.save(model.state_dict(), folder / f"{mode}.pth")
+        del optimizer, values
 
-    if args.con_epochs > 0:
-        model.encoders.requires_grad_(False)
-        model.decoders.requires_grad_(False)
-        model.consistency_layers.requires_grad_(True)
-        model.fusion_layer.requires_grad_(True)
-
-        con_optimizer = torch.optim.Adam(
-            list(model.consistency_layers.parameters()) + list(model.fusion_layer.parameters()),
-            lr=args.learning_rate,
-            weight_decay=args.weight_decay,
-        )
-
-        model.train()
-        for epoch in range(args.con_epochs):
-            consistency_train(epoch, con_optimizer)
-        model.eval()
-        con_metric = _pack(valid(model, device, dataset, nums, 2, seed=args.seed))
-
-    info = {
-        "备注": "无预训练 原始共同邻居hsss",
-        "spe_metric(ss)": spe_metric,
-        "con_metric(cf)": con_metric,
-        "epoch_metric": {
-            "pre_epochs": args.pre_epochs,
-            "spe_epochs": args.spe_epochs,
-            "con_epochs": args.con_epochs,
-        },
-        "feature_dim": {
-            "feature_dim": args.feature_dim,
-            "high_feature_dim": args.high_feature_dim,
-        },
-        "args": {
-            "batchsize": args.batch_size,
-            "neighbor_metric": args.neighbor_metric,
-            "seed": args.seed,
-        },
-        "cuda": {
-            torch.cuda.get_device_name(0)
-            if torch.cuda.is_available()
-            else "cpu"
-        },
-    }
-    logger.info(pprint.pformat(info, width=80, sort_dicts=False))
-    os.makedirs("./models", exist_ok=True)
-    torch.save(model.state_dict(), f"./models/{args.dataset}_{args.seed}.pth")
-    print(f"已保存./models/{args.dataset}_{args.seed}.pth模型")
+    for name, records in [("metrics", rows), ("gradients", probes)]:
+        if records:
+            with (folder / f"{name}.csv").open("w", encoding="utf-8-sig", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=records[0].keys())
+                writer.writeheader()
+                writer.writerows(records)
+    print(folder)

@@ -1,7 +1,6 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from topology_attention import AttentionMechanism
 
 
 class Encoder(nn.Module):
@@ -90,114 +89,32 @@ def build_s_cat(ss_list: list[torch.Tensor]):
 
 
 class Network(nn.Module):
-    """包含一致分支和特定分支的多视图自编码网络。
+    """独立编码、共享投影、线性融合。"""
 
-    参数:
-        view: 视图数量。
-        dims: 每个视图的输入特征维度。
-        feature_dim: 每个编码器输出的公共潜在维度。
-        high_feature_dim: 一致投影的输出维度。
-        spe_feature_dim: 特定投影的输出维度。
-    """
-
-    def __init__(
-        self,
-        view: int,
-        dims: list[int],
-        feature_dim: int,
-        high_feature_dim: int,
-    ):
-        """初始化全部编码器、解码器和投影头。
-
-        参数:
-            view: 视图数量。
-            dims: 每个视图的输入特征维度。
-            feature_dim: 每个编码器输出的维度。
-            high_feature_dim: 一致特征维度。
-            spe_feature_dim: 特定特征维度。
-        """
+    def __init__(self, view, dims, feature_dim, high_feature_dim):
         super().__init__()
         self.view = view
         self.encoders = nn.ModuleList([Encoder(dims[v], feature_dim) for v in range(view)])
         self.decoders = nn.ModuleList([Decoder(dims[v], feature_dim) for v in range(view)])
-        # self.consistency_layers = nn.ModuleList([
-        #     nn.Sequential(
-        #         nn.Linear(feature_dim, 512),
-        #         nn.ReLU(),
-        #         nn.Linear(512, high_feature_dim),
-        #     )
-        #     for _ in range(view)
-        # ])
-        self.consistency_layers =nn.Sequential(
-                nn.Linear(feature_dim, 512),
-                nn.ReLU(),
-                nn.Linear(512, high_feature_dim),
-            )
-        self.fusion_layer =  nn.Linear(feature_dim*view,high_feature_dim)
+        self.consistency_layers = nn.Sequential(
+            nn.Linear(feature_dim, 512),
+            nn.ReLU(),
+            nn.Linear(512, high_feature_dim),
+        )
+        self.fusion_layer = nn.Linear(high_feature_dim * view, high_feature_dim)
 
-    # def forward(self, xs: dict[int, torch.Tensor]):
-    #     """执行多视图前向计算。
-    #
-    #     参数:
-    #         xs: 从视图编号映射到对应输入批次的字典。
-    #
-    #     返回:
-    #         包含一致特征、融合特征、重构特征和特定特征的元组。
-    #     """
-    #     hs, xrs, ss = [], [], []
-    #     for v in range(self.view):
-    #         z = self.encoders[v](xs[v])
-    #         s = self.specificity_layers[v](z)
-    #         hs.append(self.consistency_layers[v](s))
-    #         ss.append(s)
-    #         xrs.append(self.decoders[v](z))
-    #     cf = self.fusion_layer(torch.cat(ss, dim=1))
-    #     return hs, cf, xrs, ss
+    def encode(self, xs):
+        return [self.encoders[v](xs[v]) for v in range(self.view)]
 
-    def forward_pre(self, xs: dict[int, torch.Tensor]):
-        """执行多视图前向计算。
+    def forward_pre(self, xs):
+        return self.forward_spe(xs)[1]
 
-        参数:
-            xs: 从视图编号映射到对应输入批次的字典。
+    def forward_spe(self, xs):
+        zs = self.encode(xs)
+        return zs, [self.decoders[v](z) for v, z in enumerate(zs)]
 
-        返回:
-            包含一致特征、融合特征、重构特征和特定特征的元组。
-        """
-        xrs= []
-        for v in range(self.view):
-            z = self.encoders[v](xs[v])
-            xrs.append(self.decoders[v](z))
-        return xrs
-
-    def forward_spe(self, xs: dict[int, torch.Tensor]):
-        """执行多视图前向计算。
-
-        参数:
-            xs: 从视图编号映射到对应输入批次的字典。
-
-        返回:
-            包含一致特征、融合特征、重构特征和特定特征的元组。
-        """
-        zs,xrs = [],[]
-        for v in range(self.view):
-            z = self.encoders[v](xs[v])
-            xrs.append(self.decoders[v](z))
-            zs.append(z)
-        return zs,xrs
-
-    def forward_con(self, xs: dict[int, torch.Tensor]):
-        """执行多视图前向计算。
-
-        参数:
-            xs: 从视图编号映射到对应输入批次的字典。
-
-        返回:
-            包含一致特征、融合特征、重构特征和特定特征的元组。
-        """
-        hs,zs =  [],[]
-        for v in range(self.view):
-            z = self.encoders[v](xs[v])
-            hs.append(self.consistency_layers(z))
-            zs.append(z)
+    def forward_con(self, xs):
+        zs = self.encode(xs)
+        hs = [self.consistency_layers(z) for z in zs]
         cf = self.fusion_layer(torch.cat(hs, dim=1))
-        return hs,cf,zs
+        return hs, cf, zs
