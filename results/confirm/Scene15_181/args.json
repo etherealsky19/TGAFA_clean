@@ -1,0 +1,30 @@
+{
+  "dataset": "Scene15",
+  "learning_rate": 0.0003,
+  "weight_decay": 0.0,
+  "pre_epochs": 100,
+  "spe_epochs": 200,
+  "con_epochs": 200,
+  "feature_dim": 128,
+  "high_feature_dim": 128,
+  "neighbor_metric": "euclidean",
+  "seed": 181,
+  "data_dir": "./data",
+  "output": "results",
+  "tag": "confirm",
+  "mode": "freeze",
+  "compare": true,
+  "probe": true,
+  "batch_size": 0,
+  "eval_batch": 0,
+  "n_init": 0,
+  "actual_batch": 4485,
+  "n": 4485,
+  "classes": 15,
+  "dims": [
+    20,
+    59,
+    40
+  ],
+  "device": "cuda"
+}

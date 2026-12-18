@@ -1,0 +1,29 @@
+{
+  "dataset": "BDGP",
+  "learning_rate": 0.0003,
+  "weight_decay": 0.0,
+  "pre_epochs": 100,
+  "spe_epochs": 200,
+  "con_epochs": 200,
+  "feature_dim": 128,
+  "high_feature_dim": 128,
+  "neighbor_metric": "euclidean",
+  "seed": 42,
+  "data_dir": "./data",
+  "output": "results",
+  "tag": "confirm",
+  "mode": "freeze",
+  "compare": true,
+  "probe": true,
+  "batch_size": 0,
+  "eval_batch": 0,
+  "n_init": 0,
+  "actual_batch": 2500,
+  "n": 2500,
+  "classes": 5,
+  "dims": [
+    1750,
+    79
+  ],
+  "device": "cuda"
+}
